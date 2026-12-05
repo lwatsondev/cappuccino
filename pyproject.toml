@@ -5,7 +5,7 @@ authors = [{ name = "Lee Watson", email = "me@lwatson.dev" }]
 version = "1.28.3"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.15,<3.16"
 dependencies = [
     "alembic>=1.18.4",
     "dynaconf>=3.2.13",

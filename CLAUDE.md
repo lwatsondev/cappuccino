@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project overview
 
 cappuccino is an [irc3](https://github.com/gawel/irc3)-based IRC bot, built as a collection of plugins primarily
-for `#rice@irc.rizon.net`. It runs on Python 3.14, uses SQLAlchemy/Alembic against PostgreSQL, and ships as a
+for `#rice@irc.rizon.net`. It runs on Python 3.15, uses SQLAlchemy/Alembic against PostgreSQL, and ships as a
 Docker Compose stack.
 
 ## Commands
