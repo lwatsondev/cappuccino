@@ -38,7 +38,6 @@ def db(postgresql_proc):
         host=postgresql_proc.host,
         port=postgresql_proc.port,
         dbname=postgresql_proc.dbname,
-        version=postgresql_proc.version,
         password=postgresql_proc.password or None,
     ):
         engine = create_engine(url)
@@ -71,7 +70,6 @@ def migration_db_url(postgresql_proc):
         host=proc.host,
         port=proc.port,
         dbname="test_migrations",
-        version=proc.version,
         password=proc.password or None,
     ):
         yield url
