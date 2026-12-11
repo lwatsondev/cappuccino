@@ -62,12 +62,6 @@ params = {}
 headers = {}
 interval = 30
 
-[plugins.influx]
-url = ""
-org = ""
-bucket = ""
-token = ""
-
 [irc3.plugins.command]
 cmd = "."
 antiflood = true
