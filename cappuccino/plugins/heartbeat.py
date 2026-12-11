@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from http import HTTPMethod
 
 import irc3
+from aiohttp import ClientError
 from irc3 import rfc
-from niquests.exceptions import HTTPError
 
 from cappuccino.plugins import Plugin
 
@@ -73,6 +73,7 @@ class Heartbeat(Plugin):
 
     def before_reload(self):
         self._stop_ping_loops()
+        super().before_reload()
 
     def after_reload(self):
         self._endpoints = self._load_endpoints()
@@ -81,16 +82,16 @@ class Heartbeat(Plugin):
     async def ping(self, endpoint: HeartbeatEndpoint):
         self.logger.debug(f"Pinging {endpoint.url}")
         try:
-            response = await self._http.request(
+            async with self._http.request(
                 endpoint.method,
                 endpoint.url,
                 params=endpoint.params or None,
                 headers=endpoint.headers or None,
-                timeout=5,
-            )
-            response.raise_for_status()
+            ) as response:
+                response.raise_for_status()
+
             self.logger.debug("Ping succeeded.")
-        except HTTPError:
+        except ClientError, TimeoutError:
             self.logger.exception("Ping failed.")
 
     async def _ping_loop(self, endpoint: HeartbeatEndpoint):

@@ -48,7 +48,7 @@ the `User`/`Channel` ORM columns. Most plugins persist state by calling these ra
 
 **Plugins** (`cappuccino/plugins/`): each module is an irc3 plugin (`@irc3.plugin`) subclassing the shared
 `Plugin` base in `cappuccino/plugins/__init__.py`. The base class wires up a logger (`irc3.<module>`), an async
-HTTP client (`niquests.AsyncSession`, `self._http`), and a `self.config` property that reads
+HTTP client (`aiohttp.ClientSession`, `self._http`, created lazily and closed on reload), and a `self.config` property that reads
 `settings.PLUGINS.<plugin_name>` (module name-derived, e.g. `cappuccino/plugins/rice.py` -> `settings.PLUGINS.rice`).
 New plugins should follow this pattern rather than reading `settings` directly.
 
@@ -58,7 +58,7 @@ Alembic lives under `db/alembic/` (env at `db/alembic/env.py`, revisions in `db/
 by `alembic.ini` at the repo root. When adding/changing a model, add a corresponding Alembic revision.
 
 **Sentry** (`cappuccino/sentry.py`): initialized only if a DSN is configured, and filters out irc connection-reset
-noise and `niquests`/timeout exceptions via `before_send` before sending events.
+noise and `aiohttp`/timeout exceptions via `before_send` before sending events.
 
 **Versioning** (`cappuccino/util/meta.py`): the running version/commit shown in the bot's `User-Agent` and Sentry
 release comes from `META_VERSION`/`META_COMMIT` env vars, injected at Docker build time (see `release.yml` and

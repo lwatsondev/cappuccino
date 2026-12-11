@@ -1,11 +1,11 @@
 import asyncio
 from http import HTTPStatus
 
-import orjson
 import pytest
 import pytest_check as check
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from msgspec import json
 from sqlalchemy import func, select
 
 from cappuccino.db.models.ircdb import Channel, User
@@ -68,7 +68,7 @@ def test_json_dump_includes_set_values(bot):
     bot.ircdb.set_user_value("jsonuser", "lastfm", "scrobbler")
     bot.ircdb.set_user_value("jsonuser", "dtops", ["http://dt.local/screenshot"])
 
-    data = orjson.loads(bot.get_plugin(IrcDB)._build_json())  # noqa: SLF001
+    data = json.decode(bot.get_plugin(IrcDB)._build_json())  # noqa: SLF001
     user = next(user for user in data if user["nick"] == "jsonuser")
 
     check.equal(user["lastfm"], "scrobbler")
@@ -78,7 +78,7 @@ def test_json_dump_includes_set_values(bot):
 def test_json_dump_excludes_null_fields(bot):
     bot.ircdb.set_user_value("nulluser", "lastfm", "scrobbler")
 
-    data = orjson.loads(bot.get_plugin(IrcDB)._build_json())  # noqa: SLF001
+    data = json.decode(bot.get_plugin(IrcDB)._build_json())  # noqa: SLF001
     user = next(user for user in data if user["nick"] == "nulluser")
 
     assert "dtops" not in user
@@ -87,7 +87,7 @@ def test_json_dump_excludes_null_fields(bot):
 def test_json_dump_last_seen_is_timestamp(bot):
     bot.ircdb.set_user_value("tsuser", "lastfm", "scrobbler")
 
-    data = orjson.loads(bot.get_plugin(IrcDB)._build_json())  # noqa: SLF001
+    data = json.decode(bot.get_plugin(IrcDB)._build_json())  # noqa: SLF001
     user = next(user for user in data if user["nick"] == "tsuser")
 
     assert isinstance(user["last_seen"], float)

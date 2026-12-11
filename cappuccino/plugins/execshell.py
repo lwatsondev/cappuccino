@@ -18,14 +18,14 @@ import secrets
 import subprocess
 
 import irc3
+from aiohttp import ClientError, ClientTimeout, FormData
 from irc3.plugins.command import command
-from niquests import AsyncSession, RequestException
 
 from cappuccino.plugins import Plugin
 
 
 def _is_multiline_string(text: str):
-    # require minimum 2 newlines to account for the newline at the end of output.
+    # Require two newlines to allow for the trailing newline of output.
     return text.count("\n") > 1
 
 
@@ -36,22 +36,22 @@ async def _exec_wrapper(cmd: list[str], input_data: str | None = None) -> str:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
+
     stdin_data = input_data.encode("UTF-8") if input_data else None
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(stdin_data), timeout=5)
-    except TimeoutError as ex:
+        stdout, _stderr = await asyncio.wait_for(
+            proc.communicate(stdin_data), timeout=5
+        )
+    except TimeoutError as exc:
         proc.kill()
-        raise subprocess.TimeoutExpired(cmd, 5) from ex
+        raise subprocess.TimeoutExpired(cmd, 5) from exc
+
     return stdout.decode("UTF-8").strip()
 
 
 @irc3.plugin
 class ExecShell(Plugin):
     requires = ["irc3.plugins.command"]
-
-    def __init__(self, bot):
-        super().__init__(bot)
-        self._session: AsyncSession = AsyncSession()
 
     @command(
         permission="admin", show_in_help_list=False, options_first=True, use_shlex=True
@@ -72,13 +72,23 @@ class ExecShell(Plugin):
                 return f"{mask.nick}: {output}"
 
             # Upload multiline output to 0x0.st to avoid flooding channels.
-            result = await self._session.post(
-                "https://0x0.st",
-                files={"file": (f"cappuccino-{secrets.token_hex()}.txt", output)},
-                data={"expires": 1},
+            form = FormData()
+            form.add_field(
+                "file", output, filename=f"cappuccino-{secrets.token_hex()}.txt"
             )
+            form.add_field("expires", "1")
 
-        except (FileNotFoundError, RequestException, subprocess.TimeoutExpired) as ex:
-            return f"{mask.nick}: {ex}"
+            async with self._http.post(
+                "https://0x0.st", data=form, timeout=ClientTimeout(total=30)
+            ) as response:
+                result = await response.text()
 
-        return f"{mask.nick}: {result.text}"
+        except (
+            FileNotFoundError,
+            ClientError,
+            TimeoutError,
+            subprocess.TimeoutExpired,
+        ) as exc:
+            return f"{mask.nick}: {exc}"
+
+        return f"{mask.nick}: {result}"

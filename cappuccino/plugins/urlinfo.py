@@ -31,15 +31,14 @@ from urllib.parse import urlparse
 
 import bs4
 import irc3
+from aiohttp import ClientError, ClientResponseError
 from humanize import naturalsize
-from niquests import RequestException
-from niquests.cookies import RequestsCookieJar
 
 from cappuccino.plugins import Plugin
 from cappuccino.util.formatting import Color, style, truncate_with_ellipsis, unstyle
 
 
-class ResponseBodyTooLarge(RequestException):
+class ResponseBodyTooLargeError(ClientError):
     pass
 
 
@@ -51,14 +50,14 @@ class ContentTypeNotAllowedError(Exception):
     pass
 
 
-class RequestTimeout(RequestException):
+class RequestTimeoutError(ClientError):
     pass
 
 
-_RESPONSE_MAX_BYTES = 10 * 1000 * 1000  # 10M
+_RESPONSE_MAX_BYTES = 10 * 1000 * 1000
 _URL_REGEX = re.compile(r"https?://\S+", re.IGNORECASE | re.UNICODE)
 _HTML_MIMETYPES = ["text/html", "application/xhtml+xml"]
-_REQUEST_CHUNK_SIZE = 1024  # Bytes
+_REQUEST_CHUNK_SIZE_BYTES = 1024
 _ALLOWED_CONTENT_TYPES = ["text", "video", "application"]
 
 
@@ -87,25 +86,26 @@ def _extract_site_name_from_soup(soup: bs4.BeautifulSoup):
 
 @irc3.plugin
 class UrlInfo(Plugin):
-    def __init__(self, bot):
-        super().__init__(bot)
-        self._cookie_jar = RequestsCookieJar()
-        # Set a consent cookie for YouTube to bypass the EU cookie wall, which interferes with title extraction by returning a 403.
-        self._cookie_jar.set(
-            "CONSENT", f"YES+srp.gws-20210512-0-RC3.en+FX+{1 + randbelow(1000)}"
-        )
-        self._http.cookies.update(self._cookie_jar)
-        self._http.headers.update(
-            {
-                "Accept-Language": "en-GB,en-US,en;q=0.5",
-                "User-Agent": "Googlebot/2.1 (+http://www.google.com/bot.html)",
-            }
-        )
+    def _http_session_options(self) -> dict:
+        options = super()._http_session_options()
+
+        options["headers"] = {
+            **options["headers"],
+            "Accept-Language": "en-GB,en-US,en;q=0.5",
+            "User-Agent": "Googlebot/2.1 (+http://www.google.com/bot.html)",
+        }
+
+        # Consent cookie that gets past YouTube's EU cookie wall (a 403).
+        options["cookies"] = {
+            "CONSENT": f"YES+srp.gws-20210512-0-RC3.en+FX+{1 + randbelow(1000)}"
+        }
+
+        return options
 
     @irc3.event(
         rf"(?iu):(?P<mask>\S+!\S+@\S+) PRIVMSG (?P<target>#\S+) :(?P<data>.*{_URL_REGEX.pattern}).*"
     )
-    async def on_url(self, mask, target, data):  # noqa: C901
+    async def on_url(self, mask, target, data):
         if mask.nick in self.config.get("ignore_nicks", "").split() or data.startswith(
             (self.bot.config.cmd, f"{self.bot.nick}: ")
         ):
@@ -135,18 +135,15 @@ class UrlInfo(Plugin):
 
             if isinstance(result, ContentTypeNotAllowedError):
                 self.logger.debug(f"Content type not allowed for {url}: {result}")
-            elif isinstance(result, (socket.gaierror, ValueError, RequestException)):
-                ex = result
+            elif isinstance(result, (socket.gaierror, ValueError, ClientError)):
+                exc = result
                 hostname = style(hostname, fg=Color.RED)
 
-                with contextlib.suppress(AttributeError, IndexError):
-                    ex = ex.args[0].reason
-
-                error = style(ex, bold=True)
-                if isinstance(ex, RequestException):
-                    if ex.response is not None and ex.response.reason is not None:
-                        status_code = style(ex.response.status_code, bold=True)
-                        error = style(ex.response.reason, bold=True)
+                error = style(exc, bold=True)
+                if isinstance(exc, ClientError):
+                    if isinstance(exc, ClientResponseError) and exc.message:
+                        status_code = style(exc.status, bold=True)
+                        error = style(exc.message, bold=True)
                         messages.append(f"[ {hostname} ] {status_code} {error}")
                     return
                 messages.append(f"[ {hostname} ] {error}")
@@ -167,14 +164,14 @@ class UrlInfo(Plugin):
 
     async def _stream_response(self, response) -> str:
         content = StringIO()
-        async for chunk in await response.iter_content(_REQUEST_CHUNK_SIZE):
+        async for chunk in response.content.iter_chunked(_REQUEST_CHUNK_SIZE_BYTES):
             if not chunk:
                 continue
 
             content_length = content.write(chunk.decode("UTF-8", errors="ignore"))
             if content_length > _RESPONSE_MAX_BYTES:
                 size = naturalsize(content_length)
-                raise ResponseBodyTooLarge(
+                raise ResponseBodyTooLargeError(
                     f"Couldn't find the page title within {size}."
                 )
 
@@ -190,25 +187,31 @@ class UrlInfo(Plugin):
         await self._validate_ip_address(hostname)
         hostname = hostname.removeprefix("www.")
 
-        response = await self._http.get(url, stream=True)
-        response.raise_for_status()
+        try:
+            async with self._http.get(url) as response:
+                response.raise_for_status()
 
-        content_type = response.headers.get("Content-Type")
-        self._validate_content_type(content_type)
-        mimetype = None
-        if content_type:
-            mimetype = EmailPolicy.header_factory(
-                "content-type", content_type
-            ).content_type
+                content_type = response.headers.get("Content-Type")
+                self._validate_content_type(content_type)
+                mimetype = None
+                if content_type:
+                    mimetype = EmailPolicy.header_factory(
+                        "content-type", content_type
+                    ).content_type
 
-        title, size = await self._extract_title_and_size(response, content_type)
+                title, size = await self._extract_title_and_size(response, content_type)
+        except TimeoutError as exc:
+            raise RequestTimeoutError("Request timed out.") from exc
+
         return hostname, title, mimetype, size
 
     async def _validate_ip_address(self, hostname: str):
         loop = asyncio.get_running_loop()
         results = await loop.getaddrinfo(hostname, None)
-        for _, _, _, _, sockaddr in results:
-            ip = ipaddress.ip_address(sockaddr[0])
+
+        for address_info in results:
+            socket_address = address_info[4]
+            ip = ipaddress.ip_address(socket_address[0])
             if not ip.is_global:
                 raise InvalidIPAddressError(
                     f"{hostname} is not a publicly routable address."

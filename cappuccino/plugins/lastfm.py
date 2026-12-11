@@ -14,23 +14,34 @@
 #  along with cappuccino.  If not, see <https://www.gnu.org/licenses/>.
 
 import irc3
-import pylast
+from aiohttp import ClientError
 from irc3.plugins.command import command
-from pylast import LastFMNetwork
 
 from cappuccino.plugins import Plugin
 from cappuccino.util.formatting import style, truncate_with_ellipsis
 
+_API_URL = "https://ws.audioscrobbler.com/2.0/"
+_API_ERROR_USER_NOT_FOUND = 6
 _DB_KEY = "lastfm"
 _MAX_TRACK_ARTIST_LEN = 32
 _MAX_TRACK_TITLE_LEN = 75
 
 
-def _add_lastfm_suffix(irc_username: str, lastfm_username: str) -> str:
-    """
-    Adds a last.fm username as a suffix to the IRC user info if the two are not equal.
-    """
+class LastFMAPIError(Exception):
+    def __init__(self, code: int | None, message: str):
+        super().__init__(message)
+        self.code = code
 
+
+class LastFMMalformedResponseError(Exception):
+    pass
+
+
+class LastFMNotConfiguredError(Exception):
+    pass
+
+
+def _add_lastfm_suffix(irc_username: str, lastfm_username: str) -> str:
     if irc_username.lower() != lastfm_username.lower():
         return f"{irc_username} ({lastfm_username})"
     return irc_username
@@ -40,50 +51,96 @@ def _add_lastfm_suffix(irc_username: str, lastfm_username: str) -> str:
 class LastFM(Plugin):
     requires = ["irc3.plugins.command", "cappuccino.plugins.ircdb"]
 
-    def __init__(self, bot):
-        super().__init__(bot)
-        self._lastfm_network: LastFMNetwork | None = None
-        self._lastfm_api_key: str | None = None
-
-    @property
-    def _lastfm(self) -> LastFMNetwork | None:
+    async def _api_call(self, method: str, **params) -> dict:
         api_key = self.config.get("api_key")
         if not api_key:
             self.logger.error("Missing last.fm API key")
-            return None
-        if api_key != self._lastfm_api_key:
-            self._lastfm_network = LastFMNetwork(api_key=api_key)
-            self._lastfm_api_key = api_key
-        return self._lastfm_network
+            raise LastFMNotConfiguredError("Last.fm is not configured.")
 
-    def _set_lastfm_username(self, irc_username: str, lastfm_username: str) -> str:
+        query = {"method": method, "api_key": api_key, "format": "json", **params}
+        async with self._http.get(_API_URL, params=query) as response:
+            try:
+                payload = await response.json(content_type=None)
+            except ValueError as exc:
+                raise LastFMMalformedResponseError(
+                    f"Malformed response from Last.fm (HTTP {response.status})."
+                ) from exc
+
+        if not isinstance(payload, dict):
+            raise LastFMMalformedResponseError("Malformed response from Last.fm.")
+
+        if "error" in payload:
+            raise LastFMAPIError(
+                payload.get("error"), payload.get("message", "Unknown Last.fm error.")
+            )
+
+        return payload
+
+    async def _get_username(self, lastfm_username: str) -> str:
+        payload = await self._api_call("user.getInfo", user=lastfm_username)
+
+        try:
+            return payload["user"]["name"]
+        except (KeyError, TypeError) as exc:
+            raise LastFMMalformedResponseError(
+                "Malformed response from Last.fm."
+            ) from exc
+
+    async def _get_now_playing(self, lastfm_username: str) -> tuple[str, str] | None:
+        payload = await self._api_call(
+            "user.getRecentTracks", user=lastfm_username, limit=1
+        )
+
+        try:
+            tracks = payload["recenttracks"]["track"]
+            # A single track is returned as an object rather than a list.
+            if isinstance(tracks, dict):
+                tracks = [tracks]
+
+            for track in tracks:
+                if track.get("@attr", {}).get("nowplaying") == "true":
+                    return track["artist"]["#text"], track["name"]
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise LastFMMalformedResponseError(
+                "Malformed response from Last.fm."
+            ) from exc
+
+        return None
+
+    async def _set_lastfm_username(
+        self, irc_username: str, lastfm_username: str
+    ) -> str:
         """Verify and set a user's last.fm username."""
         try:
-            lastfm_username = self._lastfm.get_user(lastfm_username).get_name(
-                properly_capitalized=True
-            )
-        except pylast.WSError:
+            lastfm_username = await self._get_username(lastfm_username)
+        except LastFMAPIError as exc:
+            if exc.code != _API_ERROR_USER_NOT_FOUND:
+                raise
+
             return "That user doesn't appear to exist. Are you trying to trick me? :^)"
         else:
             self.bot.ircdb.set_user_value(irc_username, _DB_KEY, lastfm_username)
             return "Last.fm account linked successfully."
 
     @command(name="np", permission="view", aliases=["lastfm"])
-    def now_playing(self, mask, target, args):
+    async def now_playing(self, mask, target, args):
         """View currently playing track info.
 
         %%np [(-s | --set) <username> | <username>]
         """
 
-        if args["--set"] or args["-s"]:
-            return self._set_lastfm_username(mask.nick, args["<username>"])
-
         base_command = f"{self.bot.config.cmd}np"
         irc_target_username = args["<username>"] or mask.nick
-        lastfm_username = self.bot.ircdb.get_user_value(irc_target_username, _DB_KEY)
 
         response = ""
         try:
+            if args["--set"] or args["-s"]:
+                return await self._set_lastfm_username(mask.nick, args["<username>"])
+
+            lastfm_username = self.bot.ircdb.get_user_value(
+                irc_target_username, _DB_KEY
+            )
+
             if not lastfm_username:
                 if irc_target_username == mask.nick:
                     response = (
@@ -97,9 +154,11 @@ class LastFM(Plugin):
                     )
             else:
                 try:
-                    lastfm_user = self._lastfm.get_user(lastfm_username)
-                    lastfm_username = lastfm_user.get_name(properly_capitalized=True)
-                except pylast.WSError:
+                    lastfm_username = await self._get_username(lastfm_username)
+                except LastFMAPIError as exc:
+                    if exc.code != _API_ERROR_USER_NOT_FOUND:
+                        raise
+
                     if irc_target_username == mask.nick:
                         response = (
                             f"Your Last.fm account appears to no longer exist."
@@ -117,23 +176,31 @@ class LastFM(Plugin):
                         )
                 else:
                     name_tag = _add_lastfm_suffix(irc_target_username, lastfm_username)
-                    current_track = lastfm_user.get_now_playing()
+                    current_track = await self._get_now_playing(lastfm_username)
+
                     if not current_track:
                         response = f"{name_tag} is not listening to anything right now."
                     else:
-                        artist = current_track.get_artist().get_name().strip()
-                        title = current_track.get_title().strip()
-                        artist = truncate_with_ellipsis(artist, _MAX_TRACK_ARTIST_LEN)
-                        title = truncate_with_ellipsis(title, _MAX_TRACK_TITLE_LEN)
+                        artist, title = current_track
+                        artist = truncate_with_ellipsis(
+                            artist.strip(), _MAX_TRACK_ARTIST_LEN
+                        )
+                        title = truncate_with_ellipsis(
+                            title.strip(), _MAX_TRACK_TITLE_LEN
+                        )
+
                         artist = style(artist, bold=True)
                         title = style(title, bold=True)
+
                         track_info = f"{title} by {artist}"
                         response = f"{name_tag} is now playing {track_info}"
         except (
-            pylast.NetworkError,
-            pylast.MalformedResponseError,
-            pylast.WSError,
-        ) as err:
-            response = style(err, bold=True)
+            ClientError,
+            TimeoutError,
+            LastFMAPIError,
+            LastFMMalformedResponseError,
+            LastFMNotConfiguredError,
+        ) as exc:
+            response = style(str(exc) or "Request to Last.fm timed out.", bold=True)
 
         return response

@@ -17,8 +17,8 @@ import random
 import re
 
 import irc3
+from aiohttp import ClientError
 from irc3.plugins.command import command
-from niquests import RequestException
 
 from cappuccino.plugins import Plugin
 from cappuccino.util.formatting import Color, style
@@ -58,8 +58,8 @@ class Fun(Plugin):
         super().__init__(bot)
 
     def _reply(self, target: str, message: str):
-        # Only reply a certain percentage of the time. AKA rate-limiting. Sort of.
-        if random.random() <= _RANDOM_CHANCE:  # noqa: S311
+        # Reply only some of the time as a crude rate limit.
+        if random.random() <= _RANDOM_CHANCE:
             self.bot.privmsg(target, message)
 
     @command(permission="view", use_shlex=False)
@@ -101,7 +101,7 @@ class Fun(Plugin):
         if options_length == 1:
             options = ["Yes.", "Maybe.", "No."]
 
-        return f"{mask.nick}: {random.choice(options)}"  # noqa: S311
+        return f"{mask.nick}: {random.choice(options)}"
 
     @command(permission="view", name="8ball")
     def eightball(self, mask, target, args):
@@ -110,7 +110,7 @@ class Fun(Plugin):
         %%8ball <query>...
         """
 
-        return f"{mask.nick}: {random.choice(_EIGHTBALL_RESPONSES)}"  # noqa: S311
+        return f"{mask.nick}: {random.choice(_EIGHTBALL_RESPONSES)}"
 
     @irc3.event(
         r'(?i).*PRIVMSG (?P<target>#\S+) :\s*\[+(?P<data>[A-Za-z0-9-_ \'"!]+)\]+$'
@@ -194,10 +194,14 @@ class Fun(Plugin):
         """
 
         try:
-            response = await self._http.get("https://whatthecommit.com/index.txt")
-            response.raise_for_status()
-            return f'git commit -m "{response.text.strip()}"'
-        except RequestException:
+            async with self._http.get(
+                "https://whatthecommit.com/index.txt"
+            ) as response:
+                response.raise_for_status()
+                commit_message = await response.text()
+
+            return f'git commit -m "{commit_message.strip()}"'
+        except ClientError, TimeoutError:
             return (
                 "Failed to fetch a random git commit."
                 " Sorry, you'll have to figure one out yourself."

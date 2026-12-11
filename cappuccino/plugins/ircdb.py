@@ -16,9 +16,9 @@
 import asyncio
 
 import irc3
-import orjson
 from aiohttp import web
 from irc3 import rfc
+from msgspec import json
 from sqlalchemy import desc, inspect, nullslast, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import OperationalError
@@ -82,6 +82,7 @@ class IrcDB(Plugin):
 
     def before_reload(self):
         self._stop_server()
+        super().before_reload()
 
     def after_reload(self):
         self._start_server()
@@ -118,4 +119,4 @@ class IrcDB(Plugin):
                 select(User).order_by(nullslast(desc(User.last_seen)))
             ).all()
 
-        return orjson.dumps([_serialize_user(user) for user in users])
+        return json.encode([_serialize_user(user) for user in users])

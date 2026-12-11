@@ -16,7 +16,7 @@
 import logging
 
 import sentry_sdk
-from niquests import RequestException
+from aiohttp import ClientError
 from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
 
 from cappuccino.settings import settings
@@ -30,8 +30,8 @@ _IGNORED_LOG_PREFIXES = ("connection lost", "closing old transport")
 
 def _before_send(event, hint):
     if "exc_info" in hint:
-        _, exc_value, _ = hint["exc_info"]
-        if isinstance(exc_value, RequestException | TimeoutError):
+        exc_value = hint["exc_info"][1]
+        if isinstance(exc_value, ClientError | TimeoutError):
             return None
 
     message = event.get("logentry", {}).get("message", "")

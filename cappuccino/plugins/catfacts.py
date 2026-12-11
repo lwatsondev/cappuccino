@@ -16,8 +16,8 @@
 import random
 
 import irc3
+from aiohttp import ClientError
 from irc3.plugins.command import command
-from niquests import RequestException
 
 from cappuccino.plugins import Plugin
 
@@ -43,9 +43,11 @@ class CatFacts(Plugin):
             if max_length > 0:
                 request_parameters.update({"max_length": max_length})
 
-            response = await self._http.get(api_url, params=request_parameters)
-            response.raise_for_status()
-            self._cache = [fact["fact"] for fact in response.json()["data"]]
+            async with self._http.get(api_url, params=request_parameters) as response:
+                response.raise_for_status()
+                response_data = await response.json()
+
+            self._cache = [fact["fact"] for fact in response_data["data"]]
             random.shuffle(self._cache)
             self.logger.debug(f"Loaded {len(self._cache)} facts.")
 
@@ -60,5 +62,5 @@ class CatFacts(Plugin):
 
         try:
             return await self._get_cat_fact()
-        except RequestException:
+        except ClientError, TimeoutError:
             return "Something went horribly wrong while I was researching cat facts. :("
